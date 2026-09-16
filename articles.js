@@ -13,6 +13,13 @@
  */
 const articlesData = [
   {
+    id: 2,
+    title: "用日历与自动化来管理生活",
+    excerpt: "展示个人使用iOS日历与快捷指令自动化来方便管理日程的实例。",
+    date: "2026-9-17",
+    category: ["生活", "技术"]
+  },
+  {
     id: 1,
     title: "色彩空间——为什么是Oklch",
     excerpt: "介绍并不新的Oklch颜色模式，并解释为什么应该使用这个色彩模式。",

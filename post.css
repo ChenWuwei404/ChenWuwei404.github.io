@@ -111,3 +111,8 @@ hide {
 hide:hover {
     color: var(--background-color);
 }
+
+figcaption{
+    text-align: center;
+    font-size: var(--font-size-s);
+}
