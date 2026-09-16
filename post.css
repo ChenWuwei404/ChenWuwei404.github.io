@@ -100,3 +100,14 @@
 #postContent ol {
     margin-left: var(--space-l);
 }
+
+hide {
+    padding: 0px 4px 2px 4px;
+    border-radius: 4px;
+
+    background-color: var(--color);
+    transition: color var(--transition), background-color var(--transition);
+}
+hide:hover {
+    color: var(--background-color);
+}
