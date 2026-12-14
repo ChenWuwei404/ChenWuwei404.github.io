@@ -13,6 +13,13 @@
  */
 const articlesData = [
   {
+    id: 3,
+    title: "C语言内存可视化",
+    excerpt: "交互地展示C代码在运行过程中内存的变化",
+    date: "2026-12-14",
+    category: ["工具", "技术"]
+  },
+  {
     id: 2,
     title: "用日历与自动化来管理生活",
     excerpt: "展示个人使用iOS日历与快捷指令自动化来方便管理日程的实例。",
