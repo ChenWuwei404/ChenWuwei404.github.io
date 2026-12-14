@@ -73,7 +73,7 @@
 
         <!-- <div class="language-strip">
           <span class="strip-title">支持</span>
-          <span class="strip-text">int / char · 指针/数组 · struct · 函数/递归 · malloc/free · scanf</span>
+          <span class="strip-text">int / char / float / double / long long · 指针/数组 · struct · 函数 · malloc/free · scanf</span>
         </div> -->
       </section>
 
@@ -198,9 +198,11 @@
           </div>
           <div class="help-card">
             <h3>语言子集</h3>
-            <p>int、char、void、指针、数组、变长数组、struct、函数、递归、循环、条件、sizeof。</p>
+            <p>int、char、float、double、long long、void、指针、数组、变长数组、struct、函数、递归、循环、条件、sizeof。</p>
             <p>局部变长数组：<code>int a[n + 1]</code>，长度在声明执行时求值。</p>
             <p>内置：malloc、calloc、free、printf、scanf、puts、putchar、strlen、strcmp、strcpy。</p>
+            <p>float / double 使用 %f 系列输出，long long 使用 %lld；scanf 支持 %f、%lf、%lld。</p>
+            <p>内存宽度：int、float 为 4 字节；double、long long 为 8 字节。</p>
             <p>预处理指令会被忽略，暂不支持 typedef、联合体、位域和函数指针。</p>
           </div>
         </div>

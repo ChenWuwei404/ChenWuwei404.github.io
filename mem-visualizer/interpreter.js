@@ -30,7 +30,7 @@
    * --------------------------------------------------------------------- */
 
   const KEYWORDS = new Set([
-    "int", "char", "void", "if", "else", "while", "for", "return",
+    "int", "char", "float", "double", "void", "if", "else", "while", "for", "return",
     "break", "continue", "struct", "sizeof", "static", "const", "unsigned",
     "signed", "long", "short", "volatile", "extern",
   ]);
@@ -81,8 +81,8 @@
       return ch;
     }
 
-    add(type, value, text, line, col) {
-      this.tokens.push({ type, value, text, line, col, pos: this.i });
+    add(type, value, text, line, col, extra) {
+      this.tokens.push({ type, value, text, line, col, pos: this.i, ...(extra || {}) });
     }
 
     readEscape() {
@@ -165,22 +165,60 @@
           continue;
         }
 
-        if (/[0-9]/.test(ch)) {
+        if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(this.peek(1)))) {
           let text = "";
           let value;
+          let isFloat = false;
+          let isFloat32 = false;
+          let isLongLong = false;
+          let bigValue = null;
           if (ch === "0" && /[xX]/.test(this.peek(1))) {
             text += this.advance();
             text += this.advance();
             while (/[0-9a-fA-F]/.test(this.peek())) text += this.advance();
-            value = parseInt(text.slice(2), 16);
+            const digits = text.slice(2);
+            value = parseInt(digits, 16);
+            let suffix = "";
+            while (/[uUlL]/.test(this.peek())) {
+              suffix += this.peek();
+              text += this.advance();
+            }
+            isLongLong = /ll/i.test(suffix) || value > 2147483647;
+            if (isLongLong) bigValue = BigInt(`0x${digits || "0"}`);
           } else {
-            while (/[0-9]/.test(this.peek())) text += this.advance();
-            value = parseInt(text, 10);
+            if (ch === ".") {
+              isFloat = true;
+              text += this.advance();
+              while (/[0-9]/.test(this.peek())) text += this.advance();
+            } else {
+              while (/[0-9]/.test(this.peek())) text += this.advance();
+              if (this.peek() === ".") {
+                isFloat = true;
+                text += this.advance();
+                while (/[0-9]/.test(this.peek())) text += this.advance();
+              }
+            }
+            if (/[eE]/.test(this.peek())) {
+              isFloat = true;
+              text += this.advance();
+              if (/[+-]/.test(this.peek())) text += this.advance();
+              while (/[0-9]/.test(this.peek())) text += this.advance();
+            }
+            let suffix = "";
+            while (/[uUlLfF]/.test(this.peek())) {
+              if (/[fF]/.test(this.peek())) {
+                isFloat = true;
+                isFloat32 = true;
+              }
+              suffix += this.peek();
+              text += this.advance();
+            }
+            const numericText = text.replace(/[uUlLfF]+$/, "");
+            value = isFloat ? Number(numericText) : parseInt(numericText, 10);
+            isLongLong = !isFloat && (/ll/i.test(suffix) || value > 2147483647);
+            if (isLongLong) bigValue = BigInt(numericText || "0");
           }
-          while (/[uUlL]/.test(this.peek())) {
-            text += this.advance();
-          }
-          this.add("num", value, text, line, col);
+          this.add("num", value, text, line, col, { isFloat, isFloat32, isLongLong, bigValue });
           continue;
         }
 
@@ -238,6 +276,9 @@
 
   const INT_SIZE = 4;
   const CHAR_SIZE = 1;
+  const FLOAT_SIZE = 4;
+  const LONG_LONG_SIZE = 8;
+  const DOUBLE_SIZE = 8;
   const PTR_SIZE = 8;
 
   function alignTo(n, a) {
@@ -250,6 +291,18 @@
 
   function makeCharType() {
     return { kind: "char", size: CHAR_SIZE, align: CHAR_SIZE };
+  }
+
+  function makeDoubleType() {
+    return { kind: "double", size: DOUBLE_SIZE, align: DOUBLE_SIZE };
+  }
+
+  function makeFloatType() {
+    return { kind: "float", size: FLOAT_SIZE, align: FLOAT_SIZE };
+  }
+
+  function makeLongLongType() {
+    return { kind: "longlong", size: LONG_LONG_SIZE, align: LONG_LONG_SIZE };
   }
 
   function makeVoidType() {
@@ -279,6 +332,9 @@
     switch (type.kind) {
       case "int": return "int";
       case "char": return "char";
+      case "double": return "double";
+      case "float": return "float";
+      case "longlong": return "long long";
       case "void": return "void";
       case "ptr": return typeLabel(type.to) + " *";
       case "array": {
@@ -299,6 +355,9 @@
   function zeroValue(type) {
     if (type.kind === "ptr" || type.kind === "void") return Ptr.null();
     if (type.kind === "int" || type.kind === "char") return 0;
+    if (type.kind === "double") return new DoubleValue(0);
+    if (type.kind === "float") return new DoubleValue(0);
+    if (type.kind === "longlong") return new LongLongValue(0n);
     return null;
   }
 
@@ -359,7 +418,7 @@
 
     isTypeStart(token = this.peek()) {
       if (token.type === "kw") {
-        return ["int", "char", "void", "struct", "const", "unsigned", "signed", "long", "short", "static", "volatile", "extern"].includes(token.value);
+        return ["int", "char", "float", "double", "void", "struct", "const", "unsigned", "signed", "long", "short", "static", "volatile", "extern"].includes(token.value);
       }
       return false;
     }
@@ -441,6 +500,7 @@
     parseDeclSpecifiers() {
       let storage = null;
       let base = null;
+      let longCount = 0;
       const start = this.peek();
 
       while (true) {
@@ -451,8 +511,14 @@
           this.i++;
           continue;
         }
-        if (["const", "volatile", "unsigned", "signed", "long", "short"].includes(t.value)) {
+        if (["const", "volatile", "unsigned", "signed", "short"].includes(t.value)) {
           this.i++;
+          if (!base) base = makeIntType();
+          continue;
+        }
+        if (t.value === "long") {
+          this.i++;
+          longCount++;
           if (!base) base = makeIntType();
           continue;
         }
@@ -464,6 +530,16 @@
         if (t.value === "char") {
           this.i++;
           base = makeCharType();
+          continue;
+        }
+        if (t.value === "double") {
+          this.i++;
+          base = makeDoubleType();
+          continue;
+        }
+        if (t.value === "float") {
+          this.i++;
+          base = makeFloatType();
           continue;
         }
         if (t.value === "void") {
@@ -488,7 +564,8 @@
         break;
       }
 
-      if (!base) this.error("此处应为类型（int、char、void 或 struct）", start);
+      if (longCount >= 2) base = makeLongLongType();
+      if (!base) this.error("此处应为类型（int、char、double、long long、void 或 struct）", start);
       return { type: base, storage };
     }
 
@@ -620,7 +697,9 @@
 
     tryConstInt(node) {
       switch (node.kind) {
-        case "Num": return node.value;
+        case "Num":
+          if (node.isFloat) return null;
+          return node.isLongLong ? Number(node.bigValue != null ? node.bigValue : node.value) : node.value;
         case "Char": return node.value;
         case "Binary": {
           const a = this.tryConstInt(node.left);
@@ -928,7 +1007,15 @@
       const t = this.peek();
       if (t.type === "num") {
         this.i++;
-        return { kind: "Num", value: t.value, line: t.line };
+        return {
+          kind: "Num",
+          value: t.value,
+          isFloat: !!t.isFloat,
+          isFloat32: !!t.isFloat32,
+          isLongLong: !!t.isLongLong,
+          bigValue: t.bigValue,
+          line: t.line,
+        };
       }
       if (t.type === "char") {
         this.i++;
@@ -979,6 +1066,34 @@
     constructor(type, values) {
       this.type = type;
       this.values = values || new Map(); // relative byte offset -> value
+    }
+  }
+
+  class DoubleValue {
+    constructor(value) {
+      this.value = Number(value);
+    }
+
+    valueOf() {
+      return this.value;
+    }
+
+    toString() {
+      return String(this.value);
+    }
+  }
+
+  class LongLongValue {
+    constructor(value) {
+      this.value = typeof value === "bigint" ? value : BigInt(value);
+    }
+
+    valueOf() {
+      return Number(this.value);
+    }
+
+    toString() {
+      return this.value.toString();
     }
   }
 
@@ -1079,6 +1194,9 @@
   const TYPE_COLORS = {
     int: "#0369a1",
     char: "#b91c1c",
+    float: "#7c3aed",
+    double: "#7c3aed",
+    longlong: "#0f766e",
     ptr: "#6d28d9",
     struct: "#92400e",
     array: "#047857",
@@ -1403,6 +1521,18 @@
         const dv = new DataView(obj.bytes.buffer, obj.bytes.byteOffset + offset, 4);
         return dv.getInt32(0, true);
       }
+      if (type.kind === "double") {
+        const dv = new DataView(obj.bytes.buffer, obj.bytes.byteOffset + offset, 8);
+        return new DoubleValue(dv.getFloat64(0, true));
+      }
+      if (type.kind === "float") {
+        const dv = new DataView(obj.bytes.buffer, obj.bytes.byteOffset + offset, 4);
+        return new DoubleValue(dv.getFloat32(0, true));
+      }
+      if (type.kind === "longlong") {
+        const dv = new DataView(obj.bytes.buffer, obj.bytes.byteOffset + offset, 8);
+        return new LongLongValue(dv.getBigInt64(0, true));
+      }
       if (type.kind === "void") return 0;
       throw new CError(`不支持读取 ${typeLabel(type)} 类型`, line);
     }
@@ -1443,11 +1573,25 @@
       } else if (type.kind === "int") {
         const dv = new DataView(obj.bytes.buffer, obj.bytes.byteOffset + offset, 4);
         dv.setInt32(0, Number(value) | 0, true);
+      } else if (type.kind === "double") {
+        const dv = new DataView(obj.bytes.buffer, obj.bytes.byteOffset + offset, 8);
+        dv.setFloat64(0, this.toNumber(value), true);
+      } else if (type.kind === "float") {
+        const dv = new DataView(obj.bytes.buffer, obj.bytes.byteOffset + offset, 4);
+        dv.setFloat32(0, this.toNumber(value), true);
+      } else if (type.kind === "longlong") {
+        const dv = new DataView(obj.bytes.buffer, obj.bytes.byteOffset + offset, 8);
+        dv.setBigInt64(0, this.toBigInt(value), true);
       } else {
         throw new CError(`不支持写入 ${typeLabel(type)} 类型`, line);
       }
       obj.views.set(offset, {
-        offset, size, type, label: label || (type.kind === "char" ? "char" : "int"), value,
+        offset, size, type, label: label || (
+          type.kind === "char" ? "char" :
+            type.kind === "double" ? "double" :
+              type.kind === "float" ? "float" :
+                type.kind === "longlong" ? "long long" : "int"
+        ), value,
       });
     }
 
@@ -1557,7 +1701,24 @@
       }
       if (type.kind === "char") {
         if (value instanceof Ptr) throw new CError("不能把指针直接赋给 char", this.currentLine);
-        return Number(value) & 0xff;
+        return Math.trunc(Number(value)) & 0xff;
+      }
+      if (type.kind === "double") {
+        if (value instanceof Ptr) throw new CError("不能把指针直接赋给 double", this.currentLine);
+        if (value instanceof StructValue) throw new CError("不能把结构体赋给 double", this.currentLine);
+        return new DoubleValue(value instanceof DoubleValue ? value.value : Number(value));
+      }
+      if (type.kind === "float") {
+        if (value instanceof Ptr) throw new CError("不能把指针直接赋给 float", this.currentLine);
+        if (value instanceof StructValue) throw new CError("不能把结构体赋给 float", this.currentLine);
+        return new DoubleValue(Math.fround(value instanceof DoubleValue ? value.value : Number(value)));
+      }
+      if (type.kind === "longlong") {
+        if (value instanceof Ptr) throw new CError("不能把指针直接赋给 long long", this.currentLine);
+        if (value instanceof StructValue) throw new CError("不能把结构体赋给 long long", this.currentLine);
+        if (value instanceof LongLongValue) return value;
+        const n = value instanceof DoubleValue ? value.value : Number(value);
+        return new LongLongValue(BigInt(Math.trunc(n)));
       }
       if (type.kind === "struct") {
         if (value instanceof StructValue) return value;
@@ -1569,12 +1730,22 @@
 
     truthy(value) {
       if (value instanceof Ptr) return !value.isNull;
+      if (value instanceof DoubleValue) return value.value !== 0;
+      if (value instanceof LongLongValue) return value.value !== 0n;
       return !!value;
     }
 
     toInt(value) {
       if (value instanceof Ptr) throw new CError("不能把指针当作整数使用（请显式转换）", this.currentLine);
-      return Number(value) | 0;
+      if (value instanceof LongLongValue) return Number(value.value) | 0;
+      return Number(value instanceof DoubleValue ? value.value : value) | 0;
+    }
+
+    toNumber(value) {
+      if (value instanceof Ptr) throw new CError("不能把指针当作数值使用（请显式转换）", this.currentLine);
+      if (value instanceof DoubleValue) return value.value;
+      if (value instanceof LongLongValue) return Number(value.value);
+      return Number(value);
     }
 
     // Pointer arithmetic keeps the virtual object + offset model.
@@ -2044,11 +2215,11 @@
       const queueNumeric = (ptr, conv, value) => {
         const target = targetFor(ptr, conv);
         let type = target.type;
-        if (type.kind !== "int" && type.kind !== "char") {
+        if (!["int", "char", "float", "double", "longlong"].includes(type.kind)) {
           if (type.kind !== "void") {
-            throw new CError(`scanf %${conv} 需要 int 或 char 指针`, line);
+            throw new CError(`scanf %${conv} 需要数值指针`, line);
           }
-          type = makeIntType();
+          type = ["f", "F", "e", "E", "g", "G"].includes(conv) ? makeDoubleType() : makeIntType();
         }
         writes.push({
           obj: target.obj,
@@ -2119,7 +2290,7 @@
         while (j < format.length && /[hljztL]/.test(format[j])) j++;
         const conv = format[j];
         if (!conv) throw new CError("scanf 格式字符串不完整", line);
-        if (!"diuoxXcs".includes(conv)) throw new CError(`scanf 暂不支持 %${conv}`, line);
+        if (!"diuoxXcsfFeEgG".includes(conv)) throw new CError(`scanf 暂不支持 %${conv}`, line);
         let dest = null;
         if (!suppress) {
           if (argIndex >= args.length) throw new CError(`scanf 缺少 %${conv} 对应的指针参数`, line);
@@ -2192,6 +2363,23 @@
           continue;
         }
 
+        if ("fFeEgG".includes(conv)) {
+          if (!skipSpace()) { inputFailure = true; stopped = true; break; }
+          const slice = width == null ? input.slice(reader.pos) : input.slice(reader.pos, reader.pos + width);
+          const match = /^[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)/.exec(slice);
+          if (!match) { stopped = true; break; }
+          reader.pos += match[0].length;
+          if (!suppress) {
+            queueNumeric(dest, conv, new DoubleValue(Number(match[0])));
+            assigned++;
+          }
+          continue;
+        }
+
+        let longTarget = false;
+        if (!suppress) {
+          longTarget = targetFor(dest, conv).type.kind === "longlong";
+        }
         if (!skipSpace()) { inputFailure = true; stopped = true; break; }
         const slice = width == null ? input.slice(reader.pos) : input.slice(reader.pos, reader.pos + width);
         let pattern;
@@ -2224,13 +2412,20 @@
           } else if (conv === "o") {
             base = 8;
           }
-          if (!body) body = "0";
-          let value = parseInt(body, base);
-          if (!Number.isFinite(value)) value = 0;
-          value *= sign;
-          if (conv === "u" || conv === "x" || conv === "X" || conv === "o") value = value >>> 0;
-          else value = value | 0;
-          queueNumeric(dest, conv, value);
+          if (longTarget) {
+            if (!body) body = "0";
+            let big = base === 16 ? BigInt(`0x${body}`) : base === 8 ? BigInt(`0o${body}`) : BigInt(body);
+            if (sign < 0) big = -big;
+            queueNumeric(dest, conv, new LongLongValue(big));
+          } else {
+            if (!body) body = "0";
+            let value = parseInt(body, base);
+            if (!Number.isFinite(value)) value = 0;
+            value *= sign;
+            if (conv === "u" || conv === "x" || conv === "X" || conv === "o") value = value >>> 0;
+            else value = value | 0;
+            queueNumeric(dest, conv, value);
+          }
           assigned++;
         }
       }
@@ -2260,7 +2455,7 @@
           continue;
         }
         const rest = format.slice(i);
-        const match = /^%([-+ 0#]*)(\d+)?(?:\.(\d+))?(?:hh|h|ll|l|z|t|j)?([diuoxXcsp])/.exec(rest);
+        const match = /^%([-+ 0#]*)(\d+)?(?:\.(\d+))?(?:hh|h|ll|l|z|t|j)?([diuoxXcspfFeEgG])/.exec(rest);
         if (!match) {
           out += "%";
           i++;
@@ -2272,22 +2467,34 @@
         const conv = match[4];
         const value = args[ai++];
         let text = "";
+        const big = value instanceof LongLongValue ? value.value : null;
         if (conv === "d" || conv === "i") {
-          text = String(this.toInt(value));
+          text = big != null ? big.toString(10) : String(this.toInt(value));
         } else if (conv === "u") {
-          text = String(this.toInt(value) >>> 0);
+          text = big != null ? BigInt.asUintN(64, big).toString(10) : String(this.toInt(value) >>> 0);
         } else if (conv === "x") {
-          text = (this.toInt(value) >>> 0).toString(16);
+          text = big != null ? BigInt.asUintN(64, big).toString(16) : (this.toInt(value) >>> 0).toString(16);
         } else if (conv === "X") {
-          text = (this.toInt(value) >>> 0).toString(16).toUpperCase();
+          text = (big != null ? BigInt.asUintN(64, big).toString(16) : (this.toInt(value) >>> 0).toString(16)).toUpperCase();
         } else if (conv === "o") {
-          text = (this.toInt(value) >>> 0).toString(8);
+          text = big != null ? BigInt.asUintN(64, big).toString(8) : (this.toInt(value) >>> 0).toString(8);
         } else if (conv === "c") {
           text = String.fromCharCode(this.toInt(value) & 0xff);
         } else if (conv === "s") {
           text = value instanceof Ptr && value.isNull ? "(null)" : this.cString(value, line);
         } else if (conv === "p") {
           text = value instanceof Ptr && !value.isNull ? `0x${value.addr.toString(16)}` : "(nil)";
+        } else if (conv === "f" || conv === "F") {
+          const n = this.toNumber(value);
+          text = Number.isFinite(n) ? n.toFixed(precision == null ? 6 : precision) : String(n);
+        } else if (conv === "e" || conv === "E") {
+          const n = this.toNumber(value);
+          text = Number.isFinite(n) ? n.toExponential(precision == null ? 6 : precision) : String(n);
+          if (conv === "E") text = text.toUpperCase();
+        } else if (conv === "g" || conv === "G") {
+          const n = this.toNumber(value);
+          text = Number.isFinite(n) ? String(Number(n.toPrecision(precision == null ? 6 : precision))) : String(n);
+          if (conv === "G") text = text.toUpperCase();
         }
         if (precision != null && (conv === "s")) text = text.slice(0, precision);
         if (width > text.length) {
@@ -2505,7 +2712,7 @@
         const cell = obj.cellList[0];
         if (cell) return this.valueText(cell.value);
       }
-      if (type.kind === "int" || type.kind === "char") {
+      if (["int", "char", "float", "double", "longlong"].includes(type.kind)) {
         const cell = obj.cellList[0];
         if (cell) return this.valueText(cell.value);
       }
@@ -2554,6 +2761,12 @@
     evalExpr(expr) {
       switch (expr.kind) {
         case "Num":
+          if (expr.isFloat) {
+            return new DoubleValue(expr.isFloat32 ? Math.fround(expr.value) : expr.value);
+          }
+          if (expr.isLongLong) {
+            return new LongLongValue(expr.bigValue != null ? expr.bigValue : BigInt(Math.trunc(expr.value)));
+          }
           return expr.value | 0;
         case "Char":
           return expr.value & 0xff;
@@ -2617,12 +2830,20 @@
       }
       const value = this.evalExpr(expr.expr);
       if (op === "!") return this.truthy(value) ? 0 : 1;
-      if (op === "+") return value instanceof Ptr ? value : this.toInt(value);
+      if (op === "+") {
+        if (value instanceof Ptr || value instanceof DoubleValue || value instanceof LongLongValue) return value;
+        return this.toInt(value);
+      }
       if (op === "-") {
         if (value instanceof Ptr) throw new CError("不能对指针使用一元负号", expr.line);
+        if (value instanceof DoubleValue) return new DoubleValue(-value.value);
+        if (value instanceof LongLongValue) return new LongLongValue(-value.value);
         return -this.toInt(value);
       }
-      if (op === "~") return ~this.toInt(value);
+      if (op === "~") {
+        if (value instanceof LongLongValue) return new LongLongValue(~value.value);
+        return ~this.toInt(value);
+      }
       throw new CError(`未知一元运算符 ${op}`, expr.line);
     }
 
@@ -2637,6 +2858,16 @@
     incdec(type, value, delta) {
       if (type.kind === "ptr") {
         return this.pointerAdd(value, delta);
+      }
+      if (type.kind === "double") {
+        return new DoubleValue(this.toNumber(value) + delta);
+      }
+      if (type.kind === "float") {
+        return new DoubleValue(Math.fround(this.toNumber(value) + delta));
+      }
+      if (type.kind === "longlong") {
+        const big = value instanceof LongLongValue ? value.value : BigInt(Math.trunc(this.toNumber(value)));
+        return new LongLongValue(big + BigInt(delta));
       }
       const n = this.toInt(value) + delta;
       return type.kind === "char" ? n & 0xff : n | 0;
@@ -2664,6 +2895,12 @@
       if (left instanceof Ptr || right instanceof Ptr) {
         return this.pointerBinary(op, left, right, expr.line);
       }
+      if (left instanceof DoubleValue || right instanceof DoubleValue) {
+        return this.evalDoubleBinary(op, left, right, expr.line);
+      }
+      if (left instanceof LongLongValue || right instanceof LongLongValue) {
+        return this.evalLongLongBinary(op, left, right, expr.line);
+      }
       const a = this.toInt(left);
       const b = this.toInt(right);
       switch (op) {
@@ -2688,6 +2925,62 @@
         case "<=": return a <= b ? 1 : 0;
         case ">=": return a >= b ? 1 : 0;
         default: throw new CError(`未知二元运算符 ${op}`, expr.line);
+      }
+    }
+
+    evalDoubleBinary(op, left, right, line) {
+      const a = this.toNumber(left);
+      const b = this.toNumber(right);
+      switch (op) {
+        case "+": return new DoubleValue(a + b);
+        case "-": return new DoubleValue(a - b);
+        case "*": return new DoubleValue(a * b);
+        case "/": return new DoubleValue(a / b);
+        case "==": return a === b ? 1 : 0;
+        case "!=": return a !== b ? 1 : 0;
+        case "<": return a < b ? 1 : 0;
+        case ">": return a > b ? 1 : 0;
+        case "<=": return a <= b ? 1 : 0;
+        case ">=": return a >= b ? 1 : 0;
+        case "%": throw new CError("浮点数不支持取模运算", line);
+        default: throw new CError(`浮点数不支持 ${op} 运算`, line);
+      }
+    }
+
+    toBigInt(value) {
+      if (value instanceof LongLongValue) return value.value;
+      if (value instanceof DoubleValue) return BigInt(Math.trunc(value.value));
+      if (value instanceof Ptr || value instanceof StructValue) {
+        throw new CError("不能把该值转换为 long long", this.currentLine);
+      }
+      return BigInt(Math.trunc(Number(value)));
+    }
+
+    evalLongLongBinary(op, left, right, line) {
+      const a = this.toBigInt(left);
+      const b = this.toBigInt(right);
+      switch (op) {
+        case "+": return new LongLongValue(a + b);
+        case "-": return new LongLongValue(a - b);
+        case "*": return new LongLongValue(a * b);
+        case "/":
+          if (b === 0n) throw new CError("整数除以零", line);
+          return new LongLongValue(a / b);
+        case "%":
+          if (b === 0n) throw new CError("整数取模零", line);
+          return new LongLongValue(a % b);
+        case "<<": return new LongLongValue(a << b);
+        case ">>": return new LongLongValue(a >> b);
+        case "&": return new LongLongValue(a & b);
+        case "|": return new LongLongValue(a | b);
+        case "^": return new LongLongValue(a ^ b);
+        case "==": return a === b ? 1 : 0;
+        case "!=": return a !== b ? 1 : 0;
+        case "<": return a < b ? 1 : 0;
+        case ">": return a > b ? 1 : 0;
+        case "<=": return a <= b ? 1 : 0;
+        case ">=": return a >= b ? 1 : 0;
+        default: throw new CError(`long long 不支持 ${op} 运算`, line);
       }
     }
 
@@ -2734,6 +3027,33 @@
           if (baseOp === "+") value = this.pointerAdd(old, this.toInt(rhs));
           else if (baseOp === "-") value = this.pointerAdd(old, -this.toInt(rhs));
           else throw new CError(`指针不支持 ${expr.op}`, expr.line);
+        } else if (lv.type.kind === "double" || lv.type.kind === "float") {
+          const a = this.toNumber(old);
+          const b = this.toNumber(rhs);
+          const round = (n) => (lv.type.kind === "float" ? Math.fround(n) : n);
+          if (baseOp === "+") value = new DoubleValue(round(a + b));
+          else if (baseOp === "-") value = new DoubleValue(round(a - b));
+          else if (baseOp === "*") value = new DoubleValue(round(a * b));
+          else if (baseOp === "/") value = new DoubleValue(round(a / b));
+          else throw new CError(`double 不支持 ${expr.op}`, expr.line);
+        } else if (lv.type.kind === "longlong") {
+          const a = this.toBigInt(old);
+          const b = this.toBigInt(rhs);
+          if (baseOp === "+") value = new LongLongValue(a + b);
+          else if (baseOp === "-") value = new LongLongValue(a - b);
+          else if (baseOp === "*") value = new LongLongValue(a * b);
+          else if (baseOp === "/") {
+            if (b === 0n) throw new CError("整数除以零", expr.line);
+            value = new LongLongValue(a / b);
+          } else if (baseOp === "%") {
+            if (b === 0n) throw new CError("整数取模零", expr.line);
+            value = new LongLongValue(a % b);
+          } else if (baseOp === "&") value = new LongLongValue(a & b);
+          else if (baseOp === "|") value = new LongLongValue(a | b);
+          else if (baseOp === "^") value = new LongLongValue(a ^ b);
+          else if (baseOp === "<<") value = new LongLongValue(a << b);
+          else if (baseOp === ">>") value = new LongLongValue(a >> b);
+          else throw new CError(`long long 不支持 ${expr.op}`, expr.line);
         } else {
           const a = this.toInt(old);
           const b = this.toInt(rhs);
@@ -2799,6 +3119,17 @@
       }
       if (type.kind === "int") return this.toInt(value);
       if (type.kind === "char") return this.toInt(value) & 0xff;
+      if (type.kind === "double") {
+        if (value instanceof Ptr) throw new CError("不支持把指针转换为 double", expr.line);
+        return new DoubleValue(this.toNumber(value));
+      }
+      if (type.kind === "float") {
+        if (value instanceof Ptr) throw new CError("不支持把指针转换为 float", expr.line);
+        return new DoubleValue(Math.fround(this.toNumber(value)));
+      }
+      if (type.kind === "longlong") {
+        return new LongLongValue(this.toBigInt(value));
+      }
       if (type.kind === "void") return value;
       throw new CError(`不支持转换为 ${typeLabel(type)}`, expr.line);
     }
@@ -2884,6 +3215,11 @@
 
     staticTypeOf(expr) {
       switch (expr.kind) {
+        case "Num":
+          if (expr.isFloat32) return makeFloatType();
+          if (expr.isFloat) return makeDoubleType();
+          if (expr.isLongLong) return makeLongLongType();
+          return makeIntType();
         case "Var": {
           const binding = this.lookup(expr.name);
           if (!binding) throw new CError(`未定义的变量 “${expr.name}”`, expr.line);
@@ -2909,6 +3245,7 @@
             return t.to;
           }
           if (expr.op === "&") return makePtrType(this.staticTypeOf(expr.expr));
+          if (expr.op === "+" || expr.op === "-") return this.staticTypeOf(expr.expr);
           return makeIntType();
         case "Cast": return expr.type;
         case "Call": {
@@ -2938,6 +3275,8 @@
     }
 
     valueText(value) {
+      if (value instanceof DoubleValue) return String(value.value);
+      if (value instanceof LongLongValue) return value.value.toString();
       if (value instanceof Ptr) {
         if (value.isNull) return "NULL";
         const obj = value.object;
@@ -3156,7 +3495,7 @@
         }
         const isCharArray = !isHeap && obj.type && obj.type.kind === "array" && obj.type.of.kind === "char";
         const isScalarArray = !isHeap && obj.type && obj.type.kind === "array" &&
-          ["int", "char", "ptr"].includes(obj.type.of.kind);
+          ["int", "char", "ptr", "float", "double", "longlong"].includes(obj.type.of.kind);
         return {
           id: obj.id,
           kind: requestedKind || obj.kind,

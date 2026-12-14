@@ -641,7 +641,7 @@ int main() {
       "sizeof", "static", "const", "void", "unsigned", "signed", "long", "short",
       "volatile", "extern",
     ]);
-    const types = new Set(["int", "char", "void", "struct"]);
+    const types = new Set(["int", "char", "float", "double", "long", "void", "struct"]);
     let out = "";
     let i = 0;
 
