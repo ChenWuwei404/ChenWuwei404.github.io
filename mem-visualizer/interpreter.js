@@ -378,6 +378,7 @@
       this.functions = [];
       this.prototypes = [];
       this.globals = [];
+      this.nextDeclarationId = 1;
     }
 
     peek(offset = 0) {
@@ -847,6 +848,7 @@
         let init = null;
         if (this.match("=")) init = this.parseInitializer();
         declarations.push({
+          id: this.nextDeclarationId++,
           name: decl.name,
           type: decl.type,
           init,
@@ -1935,6 +1937,56 @@
 
     /* ----- global initialization ----- */
 
+    collectStaticDeclarations(node, out) {
+      if (!node) return;
+      if (node.kind === "Declaration") {
+        for (const decl of node.declarations) if (decl.static) out.push(decl);
+        return;
+      }
+      switch (node.kind) {
+        case "Block":
+          for (const stmt of node.statements) this.collectStaticDeclarations(stmt, out);
+          break;
+        case "If":
+          this.collectStaticDeclarations(node.then, out);
+          this.collectStaticDeclarations(node.otherwise, out);
+          break;
+        case "While":
+          this.collectStaticDeclarations(node.body, out);
+          break;
+        case "For":
+          this.collectStaticDeclarations(node.init, out);
+          this.collectStaticDeclarations(node.body, out);
+          break;
+        default:
+          break;
+      }
+    }
+
+    initStaticLocals() {
+      for (const fn of this.program.functions) {
+        const statics = [];
+        this.collectStaticDeclarations(fn.body, statics);
+        for (const decl of statics) {
+          let type = this.inferArrayCount(decl.type, decl.init);
+          type = this.resolveType(type);
+          const key = `${fn.name}:${decl.id}`;
+          const name = `${fn.name}::${decl.name}`;
+          const obj = this.createObject({
+            kind: "static",
+            name,
+            displayName: name,
+            type,
+            staticKey: key,
+          });
+          this.staticLocals.set(key, obj);
+          this.currentLine = decl.line;
+          this.initializeObject(obj, type, decl.init, decl.name);
+          this.checkpoint(`初始化静态局部变量 ${name}`, decl.line, [obj.id], "init");
+        }
+      }
+    }
+
     initGlobals() {
       this.inGlobalInit = true;
       try {
@@ -1951,6 +2003,7 @@
           this.initializeObject(obj, type, decl.init, decl.name);
           this.checkpoint(`初始化静态/全局变量 ${decl.name}`, decl.line, [obj.id], "init");
         }
+        this.initStaticLocals();
       } finally {
         this.inGlobalInit = false;
       }
@@ -2651,7 +2704,7 @@
 
         if (decl.static) {
           if (!frame) throw new CError("函数外不能使用函数内静态变量语义", decl.line);
-          const key = `${frame.name}:${decl.name}`;
+          const key = `${frame.name}:${decl.id}`;
           if (this.staticLocals.has(key)) {
             obj = this.staticLocals.get(key);
           } else {
