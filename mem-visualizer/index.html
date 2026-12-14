@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light" />
+  <meta name="theme-color" content="#ffffff" />
+  <meta name="description" content="运行类 C 语言代码，逐步查看静态区、栈和堆的内存分布、指针关系与悬垂指针。" />
+  <title>栈迹 · C 内存可视化实验室</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070b14'/%3E%3Crect x='16' y='34' width='6' height='14' rx='3' fill='%2322d3ee'/%3E%3Crect x='29' y='20' width='6' height='28' rx='3' fill='%2367e8f9'/%3E%3Crect x='42' y='27' width='6' height='21' rx='3' fill='%23a78bfa'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">C</div>
+        <div class="brand-copy">
+          <div class="brand-title">
+            栈迹 <span>C Memory Lab</span>
+          </div>
+          <div class="brand-sub">逐步运行 C 程序，查看静态区、栈与堆</div>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="status-pill" id="statusPill">
+          <span class="status-dot"></span>
+          <span id="statusText">正在载入</span>
+        </div>
+        <button class="icon-btn" id="helpBtn" type="button" title="快捷键与使用说明" aria-label="使用说明">?</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="panel code-panel" aria-label="源代码编辑器">
+        <div class="panel-head">
+          <div>
+            <h2>源代码</h2>
+          </div>
+          <div class="editor-actions">
+            <button class="btn btn-sm new-file-btn" id="newBtn" type="button" title="新建空白文件" aria-label="新建空白文件">
+              <span class="btn-icon">＋</span><span class="new-file-label">新建</span>
+            </button>
+            <label class="select-wrap" title="载入示例">
+              <span class="sr-only">载入示例</span>
+              <select id="exampleSelect"></select>
+            </label>
+            <button class="btn btn-primary btn-sm" id="resetBtn" type="button" title="从第 0 步重新运行（Ctrl + Enter）">
+              <span class="btn-icon">↻</span> 重新运行
+            </button>
+          </div>
+        </div>
+
+        <div class="editor-shell" id="editorShell">
+          <div class="gutter" id="gutter" aria-hidden="true"></div>
+          <div class="code-layer">
+            <div class="active-line" id="activeLine" aria-hidden="true"></div>
+            <pre class="highlight" id="highlight" aria-hidden="true"></pre>
+            <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-label="C 代码编辑器"></textarea>
+            <div class="code-placeholder" id="codePlaceholder" aria-hidden="true">
+              <div class="placeholder-title">在此处键入代码</div>
+              <div class="placeholder-line">从右上角“打开示例…”载入一个程序，或直接输入 C 代码。</div>
+              <div class="placeholder-line"><kbd>Ctrl</kbd><span>+</span><kbd>Enter</kbd> 运行</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="editor-foot">
+          <div class="editor-hint"><kbd>Ctrl</kbd><span>+</span><kbd>Enter</kbd> 运行</div>
+          <div class="dirty-badge" id="dirtyBadge">已同步</div>
+        </div>
+
+        <!-- <div class="language-strip">
+          <span class="strip-title">支持</span>
+          <span class="strip-text">int / char · 指针/数组 · struct · 函数/递归 · malloc/free · scanf</span>
+        </div> -->
+      </section>
+
+      <section class="panel viz-panel" aria-label="内存可视化">
+        <div class="viz-head">
+          <div class="transport" role="group" aria-label="运行控制">
+            <button class="transport-btn" id="firstBtn" type="button" title="回到开头" aria-label="回到开头">⏮</button>
+            <button class="transport-btn" id="prevBtn" type="button" title="上一步（←）" aria-label="上一步">◀</button>
+            <button class="transport-btn transport-play" id="playBtn" type="button" title="自动播放 / 暂停（空格）" aria-label="自动播放">
+              <span id="playIcon">▶</span>
+            </button>
+            <button class="transport-btn" id="nextBtn" type="button" title="下一步（→）" aria-label="下一步">▶</button>
+            <button class="transport-btn" id="lastBtn" type="button" title="跳到末尾" aria-label="跳到末尾">⏭</button>
+          </div>
+          <div class="scrubber-wrap">
+            <input type="range" id="scrubber" min="0" max="0" value="0" step="1" aria-label="执行步骤" />
+          </div>
+          <div class="step-counter"><span id="stepNow">0</span><span class="slash">/</span><span id="stepTotal">0</span></div>
+        </div>
+
+        <div class="step-banner" id="stepBanner">
+          <div class="step-badge">
+            <span class="step-badge-label">STEP</span>
+            <strong id="stepIndex">00</strong>
+          </div>
+          <div class="step-copy">
+            <div class="step-title" id="stepMessage">等待运行</div>
+            <div class="step-detail">
+              <span class="line-pill" id="stepLine">L1</span>
+              <code class="step-code" id="stepCode"></code>
+              <span class="call-stack" id="callStack"></span>
+            </div>
+          </div>
+          <div class="step-kind" id="stepKind">IDLE</div>
+        </div>
+
+        <div class="error-strip" id="errorStrip" hidden>
+          <span class="error-icon">!</span>
+          <span id="errorText"></span>
+        </div>
+
+        <div class="memory-meta">
+          <div class="legend">
+            <span class="legend-item"><i class="legend-swatch swatch-static"></i>静态区</span>
+            <span class="legend-item"><i class="legend-swatch swatch-stack"></i>栈</span>
+            <span class="legend-item"><i class="legend-swatch swatch-heap"></i>堆</span>
+            <span class="legend-item"><i class="legend-line"></i>悬垂指针</span>
+          </div>
+        </div>
+
+        <div class="memory-scroll" id="memoryScroll">
+          <div class="memory-stage" id="memoryStage">
+            <div class="regions-layer" id="regionsLayer"></div>
+            <div class="frames-layer" id="framesLayer"></div>
+            <div class="blocks-layer" id="blocksLayer"></div>
+            <div class="exit-layer" id="exitLayer"></div>
+            <svg class="arrows-layer" id="arrowLayer" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>
+            <div class="stage-empty" id="stageEmpty" hidden>
+              <div class="empty-mark">∅</div>
+              <div>输入代码并运行，内存分布会出现在这里</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="console-panel" id="consolePanel">
+          <div class="console-head">
+            <div class="console-title">终端</div>
+            <div class="console-meta" id="consoleMeta">stdout</div>
+          </div>
+          <pre class="console-output" id="consoleOutput"><span class="console-muted">（暂无输出）</span></pre>
+          <form class="stdin-form" id="stdinForm" hidden>
+            <span class="stdin-prompt">stdin ›</span>
+            <input class="stdin-input" id="stdinInput" type="text" autocomplete="off" spellcheck="false" aria-label="标准输入" placeholder="输入内容后按 Enter 发送" />
+            <button class="btn btn-sm stdin-send" type="submit">发送</button>
+            <button class="btn btn-sm stdin-eof" id="stdinEofBtn" type="button" title="结束标准输入（相当于 Ctrl+D）">EOF</button>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="modal-backdrop" id="helpModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+      <div class="modal-head">
+        <h2 id="helpTitle">使用说明</h2>
+        <button class="icon-btn" id="closeHelp" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="help-grid">
+          <div class="help-card">
+            <h3>播放控制</h3>
+            <p><kbd>←</kbd> / <kbd>→</kbd> 上一步、下一步</p>
+            <p><kbd>空格</kbd> 自动播放 / 暂停</p>
+            <p><kbd>Ctrl</kbd> + <kbd>Enter</kbd> 从第 0 步重新运行</p>
+          </div>
+          <div class="help-card">
+            <h3>读图方式</h3>
+            <p>左：静态区（全局和 static 变量）</p>
+            <p>中：栈帧自下而上排列，每个标识符一个块</p>
+            <p>右：堆块，包含 malloc / calloc 分配</p>
+            <p>返回值：调用者栈帧顶部的紫色 RETURN 块</p>
+            <p>块动画：新块淡入，离开作用域或函数返回时淡出</p>
+          </div>
+          <div class="help-card">
+            <h3>指针与颜色</h3>
+            <p>指针变量块、线条和文字都使用目标的块颜色；同一目标的多个指针共用一种颜色。</p>
+            <p>虚线 + 红色表示悬垂指针：目标已被 free 或已离开作用域。</p>
+            <p>每个指针使用独立走线通道，线条不会重合。</p>
+          </div>
+          <div class="help-card">
+            <h3>编辑器</h3>
+            <p>括号与引号会自动补全；在空括号中回车会展开成两行。</p>
+            <p>回车保留当前缩进，选中文本后输入括号可直接包裹。</p>
+            <p>“新建”清空编辑器；“打开示例…”载入内置程序。</p>
+          </div>
+          <div class="help-card">
+            <h3>标准输入</h3>
+            <p>运行到 scanf 时，终端出现输入框；按 Enter 发送一行。</p>
+            <p>数值跳过前导空白，%c 不跳过，%s 读取非空白 token。</p>
+            <p>EOF 按钮结束输入；之后的 scanf 返回 EOF（-1）。</p>
+            <p>自动播放到 scanf 时，输入后会继续自动播放。</p>
+          </div>
+          <div class="help-card">
+            <h3>语言子集</h3>
+            <p>int、char、void、指针、数组、变长数组、struct、函数、递归、循环、条件、sizeof。</p>
+            <p>局部变长数组：<code>int a[n + 1]</code>，长度在声明执行时求值。</p>
+            <p>内置：malloc、calloc、free、printf、scanf、puts、putchar、strlen、strcmp、strcpy。</p>
+            <p>预处理指令会被忽略，暂不支持 typedef、联合体、位域和函数指针。</p>
+          </div>
+        </div>
+        <div class="help-foot">返回值显示在调用者的栈帧中，并保留到调用它的语句结束。步数上限 3000，用于防止死循环占满浏览器。</div>
+      </div>
+    </div>
+  </div>
+
+  <script src="interpreter.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
