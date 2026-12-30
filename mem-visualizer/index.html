@@ -180,8 +180,9 @@
           <div class="help-card">
             <h3>指针与颜色</h3>
             <p>指针变量块、线条和文字都使用目标的块颜色；同一目标的多个指针共用一种颜色。</p>
-            <p>虚线 + 红色表示悬垂指针：目标已被 free 或已离开作用域。</p>
+            <p>半透明浅红色虚线表示悬垂指针：目标已被 free 或已离开作用域。</p>
             <p>每个指针使用独立走线通道，线条不会重合。</p>
+            <p>新指针从源位置出发；改指向时平滑移动；删除时淡出。</p>
           </div>
           <div class="help-card">
             <h3>编辑器</h3>
@@ -193,14 +194,15 @@
             <h3>标准输入</h3>
             <p>运行到 scanf 时，终端出现输入框；按 Enter 发送一行。</p>
             <p>数值跳过前导空白，%c 不跳过，%s 读取非空白 token。</p>
-            <p>EOF 按钮结束输入；之后的 scanf 返回 EOF（-1）。</p>
+            <p>getchar 读取下一个字符（包括换行）；gets 读取一行并丢弃结尾换行。</p>
+            <p>EOF 按钮结束输入；scanf / getchar 返回 EOF（-1），gets 返回 NULL。</p>
             <p>自动播放到 scanf 时，输入后会继续自动播放。</p>
           </div>
           <div class="help-card">
             <h3>语言子集</h3>
             <p>int、char、float、double、long long、void、指针、数组、变长数组、struct、函数、递归、循环、条件、sizeof。</p>
             <p>局部变长数组：<code>int a[n + 1]</code>，长度在声明执行时求值。</p>
-            <p>内置：malloc、calloc、free、printf、scanf、puts、putchar、strlen、strcmp、strcpy。</p>
+            <p>内置：malloc、calloc、free、printf、scanf、getchar、gets、puts、putchar、strlen、strcmp、strcpy。</p>
             <p>float / double 使用 %f 系列输出，long long 使用 %lld；scanf 支持 %f、%lf、%lld。</p>
             <p>内存宽度：int、float 为 4 字节；double、long long 为 8 字节。</p>
             <p>函数内 static 变量在程序启动时初始化一次；再次执行到声明不会重新赋值。</p>

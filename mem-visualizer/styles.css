@@ -1559,6 +1559,10 @@ input[type="range"]::-moz-range-thumb {
 /* Arrows                                                             */
 /* ------------------------------------------------------------------ */
 
+.ptr-arrow {
+  transition: opacity 180ms ease;
+}
+
 .ptr-line {
   fill: none;
   stroke: currentColor;
@@ -1570,6 +1574,20 @@ input[type="range"]::-moz-range-thumb {
 .ptr-arrow.is-dangling .ptr-line {
   stroke-width: 2;
   stroke-dasharray: 5 4;
+}
+
+.ptr-arrow.is-dangling {
+  --ptr-opacity: 0.5;
+  opacity: var(--ptr-opacity);
+}
+
+@keyframes ptr-out {
+  from { opacity: var(--ptr-opacity, 1); }
+  to { opacity: 0; }
+}
+
+.ptr-arrow.is-exiting {
+  animation: ptr-out 200ms ease-in forwards;
 }
 
 .ptr-source {
@@ -1997,13 +2015,15 @@ input[type="range"]::-moz-range-thumb {
   .return-row.is-entering,
   .mem-block.is-exiting,
   .frame-box.is-exiting,
-  .return-block.is-exiting {
+  .return-block.is-exiting,
+  .ptr-arrow.is-exiting {
     animation: none !important;
   }
 
   .mem-block.is-exiting,
   .frame-box.is-exiting,
-  .return-block.is-exiting {
+  .return-block.is-exiting,
+  .ptr-arrow.is-exiting {
     opacity: 0;
   }
 }

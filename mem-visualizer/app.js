@@ -148,6 +148,24 @@ int main() {
 }
 `,
     },
+    {
+      id: "swap",
+      name: "交换滚木",
+      code: `#include <stdio.h>
+
+void swap(int *a, int *b) {
+    int *t = a;
+    a = b;
+    b = t;
+}
+
+int main() {
+    int x = 1, y = 2;
+    swap(&x, &y);
+    printf("x=%d, y=%d", x, y);
+}
+`,
+    },
   ];
 
   const LAYOUT = {
@@ -176,6 +194,8 @@ int main() {
     minContentH: 250,
     stageBottom: 15,
   };
+
+  const ARROW_MORPH_POINTS = 36;
 
   const KIND_LABELS = {
     init: "INIT",
@@ -253,6 +273,7 @@ int main() {
     blockRects: new Map(),
     frameElements: new Map(),
     returnBlockElements: new Map(),
+    pointerArrows: new Map(),
     returnIds: new Set(),
     enteringBlockIds: new Set(),
     enteringFrameIds: new Set(),
@@ -349,13 +370,20 @@ int main() {
     els.stdinForm.hidden = false;
     els.consolePanel.classList.add("has-input");
     els.consoleMeta.textContent = "stdin · 等待输入";
-    const format = String(state.pendingInput.format || "")
-      .replace(/\r/g, "\\r")
-      .replace(/\n/g, "\\n");
-    els.stdinInput.placeholder = `scanf("${format}") 需要输入，按 Enter 发送`;
+    els.stdinInput.placeholder = `${stdinInputLabel(state.pendingInput)} 需要输入，按 Enter 发送`;
     if (wasHidden) {
       window.requestAnimationFrame(() => els.stdinInput.focus());
     }
+  }
+
+  function stdinInputLabel(request) {
+    if (!request) return "输入";
+    if (request.kind === "getchar") return "getchar()";
+    if (request.kind === "gets") return "gets()";
+    const format = String(request.format || "")
+      .replace(/\r/g, "\\r")
+      .replace(/\n/g, "\\n");
+    return `scanf("${format}")`;
   }
 
   function bindEvents() {
@@ -950,6 +978,7 @@ int main() {
     clearMemoryLayers();
     state.frameElements = new Map();
     state.returnBlockElements = new Map();
+    state.pointerArrows = new Map();
     state.returnIds = new Set();
     state.lastRenderedTrace = null;
     els.stageEmpty.hidden = false;
@@ -1036,8 +1065,7 @@ int main() {
     if (waiting) {
       const hint = document.createElement("span");
       hint.className = "console-stdin-wait";
-      const format = String(state.pendingInput.format || "").replace(/\n/g, "\\n");
-      hint.textContent = `\n[stdin] scanf("${format}") 等待输入…`;
+      hint.textContent = `\n[stdin] ${stdinInputLabel(state.pendingInput)} 等待输入…`;
       els.consoleOutput.appendChild(hint);
     }
     els.consoleMeta.textContent = output ? `${output.length} chars · stdout` : "stdout";
@@ -1336,6 +1364,7 @@ int main() {
       topBand,
       stageWidth,
       stageHeight,
+      sameTrace,
     });
 
     if (sameTrace) {
@@ -1740,6 +1769,8 @@ int main() {
 
   function drawArrows(snapshot, cfg) {
     while (els.arrowLayer.firstChild) els.arrowLayer.removeChild(els.arrowLayer.firstChild);
+    const previousArrows = cfg.sameTrace ? new Map(state.pointerArrows) : new Map();
+    const nextArrows = new Map();
     const routes = [];
     let crossIndex = 0;
 
@@ -1821,8 +1852,45 @@ int main() {
         detour = true;
       }
 
-      drawArrow(item.pointer, points, item.targetSide, detour);
+      const previous = previousArrows.get(item.pointer.key);
+      let fromPoints = null;
+      if (!previous) {
+        fromPoints = [points[0].slice(), points[0].slice()];
+      } else if (pointerTargetKey(previous.pointer) !== pointerTargetKey(item.pointer)) {
+        fromPoints = previous.points;
+      }
+      const element = drawArrow(item.pointer, points, item.targetSide, detour, fromPoints);
+      if (previous && previous.pointer.dangling !== item.pointer.dangling && !prefersReducedMotion()) {
+        element.animate(
+          [
+            { opacity: previous.pointer.dangling ? 0.5 : 1 },
+            { opacity: item.pointer.dangling ? 0.5 : 1 },
+          ],
+          { duration: 220, easing: "ease" },
+        );
+      }
+      nextArrows.set(item.pointer.key, {
+        element,
+        pointer: item.pointer,
+        points,
+      });
     }
+
+    for (const [key, record] of previousArrows) {
+      if (nextArrows.has(key)) continue;
+      const leaving = record.element.cloneNode(true);
+      leaving.classList.remove("is-creating", "is-moving");
+      leaving.classList.add("is-exiting");
+      els.arrowLayer.appendChild(leaving);
+      window.setTimeout(() => {
+        if (leaving.parentNode === els.arrowLayer) leaving.remove();
+      }, 240);
+    }
+    state.pointerArrows = nextArrows;
+  }
+
+  function pointerTargetKey(pointer) {
+    return pointer.target ? `${pointer.target.objectId}:${pointer.target.offset}` : "none";
   }
 
   function chooseRoute(sourceRegion, targetRegion) {
@@ -1936,8 +2004,7 @@ int main() {
     return Number(n.toFixed(2));
   }
 
-  function drawArrow(pointer, points, targetSide, detour) {
-    const pathD = roundedPath(points, 7);
+  function drawArrow(pointer, points, targetSide, detour, fromPoints) {
     const g = svgEl("g");
     g.classList.add("ptr-arrow");
     if (pointer.dangling) g.classList.add("is-dangling");
@@ -1952,32 +2019,48 @@ int main() {
 
     const line = svgEl("path");
     line.setAttribute("class", "ptr-line");
-    line.setAttribute("d", pathD);
     g.appendChild(line);
 
-    const start = points[0];
     const sourceDot = svgEl("circle");
     sourceDot.setAttribute("class", "ptr-source");
-    sourceDot.setAttribute("cx", String(start[0]));
-    sourceDot.setAttribute("cy", String(start[1]));
     sourceDot.setAttribute("r", "2.7");
     g.appendChild(sourceDot);
 
-    const end = points[points.length - 1];
-    const prev = points[points.length - 2] || start;
     const ring = svgEl("circle");
     ring.setAttribute("class", "ptr-target-ring");
-    ring.setAttribute("cx", String(end[0]));
-    ring.setAttribute("cy", String(end[1]));
     ring.setAttribute("r", "3.4");
     g.appendChild(ring);
 
+    const head = svgEl("polygon");
+    head.setAttribute("class", "ptr-head");
+    g.appendChild(head);
+    els.arrowLayer.appendChild(g);
+
+    const parts = { line, sourceDot, ring, head };
+    if (fromPoints && !prefersReducedMotion()) {
+      const startPoints = resamplePolyline(fromPoints, ARROW_MORPH_POINTS);
+      setArrowGeometry(parts, startPoints, targetSide);
+      animateArrowMorph(g, parts, startPoints, points, targetSide);
+    } else {
+      setArrowGeometry(parts, points, targetSide);
+    }
+    return g;
+  }
+
+  function setArrowGeometry(parts, points, targetSide) {
+    const { line, sourceDot, ring, head } = parts;
+    line.setAttribute("d", roundedPath(points, 7));
+
+    const start = points[0];
+    const end = points[points.length - 1];
+    sourceDot.setAttribute("cx", String(start[0]));
+    sourceDot.setAttribute("cy", String(start[1]));
+    ring.setAttribute("cx", String(end[0]));
+    ring.setAttribute("cy", String(end[1]));
+
+    const prev = points[points.length - 2] || start;
     let dx = end[0] - prev[0];
     let dy = end[1] - prev[1];
-    if (detour) {
-      dx = 0;
-      dy = end[1] - prev[1];
-    }
     let len = Math.hypot(dx, dy);
     if (len < 0.001) {
       dx = targetSide === "left" ? 1 : -1;
@@ -1990,15 +2073,68 @@ int main() {
     const baseY = end[1] - uy * 8;
     const px = -uy * 4;
     const py = ux * 4;
-    const head = svgEl("polygon");
-    head.setAttribute("class", "ptr-head");
     head.setAttribute("points", [
       `${fmt(end[0])},${fmt(end[1])}`,
       `${fmt(baseX + px)},${fmt(baseY + py)}`,
       `${fmt(baseX - px)},${fmt(baseY - py)}`,
     ].join(" "));
-    g.appendChild(head);
-    els.arrowLayer.appendChild(g);
+  }
+
+  function resamplePolyline(points, count) {
+    const lengths = [];
+    let total = 0;
+    for (let i = 1; i < points.length; i++) {
+      const length = Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+      lengths.push(length);
+      total += length;
+    }
+    if (total < 0.001) {
+      return Array.from({ length: count }, () => [points[0][0], points[0][1]]);
+    }
+    const out = [];
+    let segment = 0;
+    let segmentStart = 0;
+    for (let i = 0; i < count; i++) {
+      const target = total * (i / (count - 1));
+      while (segment < lengths.length - 1 && target > segmentStart + lengths[segment]) {
+        segmentStart += lengths[segment];
+        segment++;
+      }
+      const ratio = lengths[segment] > 0 ? (target - segmentStart) / lengths[segment] : 0;
+      const a = points[segment];
+      const b = points[segment + 1];
+      out.push([
+        a[0] + (b[0] - a[0]) * ratio,
+        a[1] + (b[1] - a[1]) * ratio,
+      ]);
+    }
+    return out;
+  }
+
+  function animateArrowMorph(group, parts, fromPoints, toPoints, targetSide) {
+    const start = performance.now();
+    const duration = 320;
+    const targetPoints = resamplePolyline(toPoints, ARROW_MORPH_POINTS);
+    const frame = (now) => {
+      if (!group.isConnected || group.classList.contains("is-exiting")) return;
+      const t = Math.max(0, Math.min(1, (now - start) / duration));
+      if (t >= 1) {
+        setArrowGeometry(parts, toPoints, targetSide);
+        return;
+      }
+      const eased = 1 - Math.pow(1 - t, 3);
+      const points = fromPoints.map((point, index) => [
+        point[0] + (targetPoints[index][0] - point[0]) * eased,
+        point[1] + (targetPoints[index][1] - point[1]) * eased,
+      ]);
+      setArrowGeometry(parts, points, targetSide);
+      window.requestAnimationFrame(frame);
+    };
+    window.requestAnimationFrame(frame);
+  }
+
+  function prefersReducedMotion() {
+    return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   }
 
   function svgEl(tag) {

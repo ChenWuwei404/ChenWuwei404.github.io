@@ -2121,6 +2121,12 @@
         case "scanf": {
           return this.execScanf(args, line);
         }
+        case "getchar": {
+          return this.execGetchar(line);
+        }
+        case "gets": {
+          return this.execGets(args, line);
+        }
         case "puts": {
           const text = this.cString(args[0], line) + "\n";
           this.output += text;
@@ -2208,6 +2214,70 @@
       return out;
     }
 
+    execGetchar(line) {
+      try {
+        if (this.stdinPos >= this.stdin.length) {
+          if (!this.stdinEof) {
+            throw new InputSignal({ line, kind: "getchar", message: "getchar 等待输入" });
+          }
+          return -1;
+        }
+        return this.stdin.charCodeAt(this.stdinPos++) & 0xff;
+      } catch (err) {
+        if (err instanceof InputSignal) {
+          this.checkpoint("getchar() 等待输入…", line, [], "input");
+        }
+        throw err;
+      }
+    }
+
+    execGets(args, line) {
+      try {
+        const dest = args[0];
+        if (!(dest instanceof Ptr) || dest.isNull) {
+          throw new CError("gets 需要一个非空 char 指针", line);
+        }
+        const obj = dest.object || this.allObjects.get(dest.objectId);
+        if (!obj) throw new CError("gets 的目标指针指向未知内存", line);
+        if (!obj.alive) throw this.danglingError(obj, line);
+        if (obj.kind === "string") throw new CError("gets 不能写入字符串常量", line);
+        if (dest.offset < 0 || dest.offset >= obj.size) {
+          throw new CError("gets 的目标指针越界", line);
+        }
+        if (!dest.pointeeType || dest.pointeeType.kind !== "char") {
+          throw new CError("gets 的目标必须是 char 指针或 char 数组", line);
+        }
+
+        if (this.stdinPos >= this.stdin.length && this.stdinEof) return Ptr.null();
+        const newline = this.stdin.indexOf("\n", this.stdinPos);
+        if (newline < 0 && !this.stdinEof) {
+          throw new InputSignal({ line, kind: "gets", message: "gets 等待输入" });
+        }
+        const end = newline >= 0 ? newline : this.stdin.length;
+        const text = this.stdin.slice(this.stdinPos, end);
+        const needed = text.length + 1;
+        const capacity = obj.size - dest.offset;
+        if (needed > capacity) {
+          throw new CError(
+            `gets 输入超过目标缓冲区（需要 ${needed} 字节，只有 ${capacity} 字节）`,
+            line,
+          );
+        }
+
+        this.stdinPos = newline >= 0 ? newline + 1 : end;
+        for (let i = 0; i < needed; i++) {
+          const code = i < text.length ? text.charCodeAt(i) & 0xff : 0;
+          this.writeAt(obj, dest.offset + i, makeCharType(), code, line);
+        }
+        return dest;
+      } catch (err) {
+        if (err instanceof InputSignal) {
+          this.checkpoint("gets() 等待输入…", line, [], "input");
+        }
+        throw err;
+      }
+    }
+
     execScanf(args, line) {
       try {
         return this.scanFormat(args, line);
@@ -2231,7 +2301,7 @@
       let stopped = false;
 
       const requestMore = () => {
-        throw new InputSignal({ line, format, message: "scanf 等待输入" });
+        throw new InputSignal({ line, kind: "scanf", format, message: "scanf 等待输入" });
       };
       const skipSpace = () => {
         while (reader.pos < input.length && /\s/.test(input[reader.pos])) reader.pos++;
@@ -3141,7 +3211,7 @@
       const name = expr.callee.name;
       const args = expr.args.map((arg) => this.evalExpr(arg));
       this.currentLine = expr.line;
-      if (["malloc", "calloc", "free", "printf", "scanf", "puts", "putchar", "strlen", "strcmp", "strcpy", "exit"].includes(name)) {
+      if (["malloc", "calloc", "free", "printf", "scanf", "getchar", "gets", "puts", "putchar", "strlen", "strcmp", "strcpy", "exit"].includes(name)) {
         const previousOutput = this.output.length;
         this.lastOutputDelta = "";
         this.lastFreed = null;
